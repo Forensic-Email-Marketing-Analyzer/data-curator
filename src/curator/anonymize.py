@@ -1,0 +1,110 @@
+"""
+curator/anonymize.py — Hashing de PII para cumplimiento de Ley 19.628.
+
+Estrategia:
+  - Salt fijo por corrida, leído desde variable de entorno ETI_SALT.
+  - Si ETI_SALT no está definida, se genera un salt aleatorio y se advierte.
+  - Hash: SHA-256(salt + valor) → hex string.
+  - Determinístico dentro de una corrida para correlacionar mismo remitente.
+  - No reversible sin el salt.
+
+Qué se hashea:
+  - Dirección de email completa (from, to)
+  - Asunto del correo
+  - IPs de usuario final (si aplica en headers intermedios)
+
+Qué NO se hashea (es info pública / de infraestructura):
+  - Dominio del remitente (solo el @dominio)
+  - IPs de servidores de correo (infraestructura, no de persona)
+  - Message-ID (para análisis de firma)
+  - Timestamps
+"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import re
+import secrets
+import warnings
+from functools import lru_cache
+
+
+@lru_cache(maxsize=1)
+def _get_salt() -> bytes:
+    """
+    Lee el salt desde la variable de entorno ETI_SALT.
+    Si no existe, genera uno aleatorio y advierte al usuario.
+    El salt se cachea para ser consistente durante toda la ejecución.
+    """
+    salt_env = os.environ.get("ETI_SALT", "")
+    if not salt_env:
+        generated = secrets.token_hex(32)
+        warnings.warn(
+            "ETI_SALT no está definida. Se generó un salt aleatorio para esta corrida. "
+            "Los hashes NO serán consistentes entre corridas. "
+            "Define ETI_SALT en tu entorno para tener hashes reproducibles.",
+            stacklevel=3,
+        )
+        return generated.encode()
+    return salt_env.encode()
+
+
+def hash_pii(value: str) -> str:
+    """
+    Hashea un valor de PII usando SHA-256 + salt.
+
+    Args:
+        value: String a hashear (email, nombre, etc.).
+
+    Returns:
+        SHA-256 hex string (64 chars).
+    """
+    if not value or not value.strip():
+        return hash_pii("__empty__")
+
+    salt = _get_salt()
+    h = hashlib.sha256(salt + value.strip().lower().encode("utf-8"))
+    return h.hexdigest()
+
+
+def extract_domain(email_or_header: str) -> str | None:
+    """
+    Extrae el dominio de una dirección de email o header From:.
+    El dominio NO se hashea — es información pública.
+
+    Args:
+        email_or_header: String como "Nombre <user@domain.com>" o "user@domain.com"
+
+    Returns:
+        Dominio en minúsculas o None.
+    """
+    m = re.search(r"@([\w.\-]+)", email_or_header)
+    if m:
+        return m.group(1).lower()
+    return None
+
+
+def hash_subject(subject: str | None) -> str | None:
+    """Hashea el asunto del correo."""
+    if not subject:
+        return None
+    return hash_pii(subject)
+
+
+def should_hash_ip(ip: str) -> bool:
+    """
+    Determina si una IP debe ser hasheada.
+    Las IPs de servidores de correo (infraestructura) NO se hashean.
+    Solo hashear si es una IP que identifica a un usuario/cliente.
+
+    Política conservadora: no hasheamos ninguna IP por defecto
+    (son todas de infraestructura en los headers Received:).
+    El curator puede sobrescribir esto según el dataset.
+    """
+    return False  # Por defecto: IPs son de infraestructura, no PII
+
+
+def reset_salt_cache() -> None:
+    """Limpia el cache del salt (útil para tests)."""
+    _get_salt.cache_clear()
