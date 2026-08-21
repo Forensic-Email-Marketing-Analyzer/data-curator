@@ -26,7 +26,7 @@ from email.parser import BytesParser, Parser
 from pathlib import Path
 from typing import Callable, Iterator, Optional
 
-from curator.anonymize import extract_domain, hash_pii, hash_subject
+from curator.anonymize import extract_domain, hash_pii, hash_subject, redact_pii_from_text
 from curator.schema import CuratedEmail, ReceivedHopRaw
 
 
@@ -58,7 +58,7 @@ def _parse_received_raw(raw: str, index: int) -> ReceivedHopRaw:
 
     return ReceivedHopRaw(
         index=index,
-        raw=raw,
+        raw=redact_pii_from_text(raw),
         from_host=from_m.group(1).rstrip(";") if from_m else None,
         by_host=by_m.group(1).rstrip(";") if by_m else None,
         with_protocol=with_m.group(1).rstrip(";") if with_m else None,
@@ -236,10 +236,10 @@ def _headers_to_curated(
         sender_domain=sender_domain,
         date_str=(date_str or None),
         received_hops=received_hops,
-        authentication_results_raw=auth_results or None,
+        authentication_results_raw=redact_pii_from_text(auth_results) or None,
         dkim_signature_present=dkim_present,
         source_dataset=source_dataset,
-        source_file=source_file,
+        source_file=redact_pii_from_text(source_file),
         label=label,
         label_source=label_source,
         keyword_matches=keyword_matches or [],

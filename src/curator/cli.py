@@ -151,6 +151,72 @@ def ingest(
         )
 
 
+@app.command(name="fetch-imap")
+def fetch_imap_cmd(
+    user: Annotated[str, typer.Option("--user", "-u", help="Correo electrónico para login")],
+    password: Annotated[Optional[str], typer.Option("--password", "-p", help="Contraseña (preferible usar var de entorno IMAP_PASSWORD)", envvar="IMAP_PASSWORD")] = None,
+    server: Annotated[str, typer.Option("--server", help="Servidor IMAP")] = "imap.gmail.com",
+    folder: Annotated[str, typer.Option("--folder", help="Buzón IMAP a leer")] = "INBOX",
+    keywords: Annotated[Optional[str], typer.Option("--keywords", "-k", help="Keywords separadas por coma")] = None,
+    domains: Annotated[Optional[str], typer.Option("--domains", help="Filtrar por dominios separados por coma")] = None,
+    out_dir: Annotated[Path, typer.Option("--out-dir", "-o", help="Directorio de salida para los .eml")] = Path("data/raw_imap"),
+    max_emails: Annotated[Optional[int], typer.Option("--max", help="Límite máximo de correos a descargar")] = None,
+) -> None:
+    """
+    Descarga correos directamente desde un servidor IMAP a formato .eml.
+    
+    Ideal para descargar desde Gmail usando una Contraseña de Aplicación.
+    Los archivos descargados se guardan en data/raw_imap/<usuario>/ y pueden
+    ser procesados luego con el comando 'ingest'.
+    """
+    if not password:
+        err_console.print("[red]Error: Debes proporcionar una contraseña con --password o la variable IMAP_PASSWORD.[/]")
+        raise typer.Exit(1)
+        
+    console.print(f"[bold]Iniciando descarga IMAP ({user} @ {server})[/]")
+    
+    # Parsear keywords y dominios
+    if keywords is None and domains is None:
+        console.print("[dim]ℹ️  Usando filtros por defecto del proyecto ETI...[/]")
+        kw_list = [
+            "banco", "cuenta", "clave", "transferencia", "factura", "pago", 
+            "tarjeta", "credito", "bloqueo", "verificacion", "seguridad", 
+            "urgente", "comprobante", "boleta", "suscripcion", "notificacion", "suspension"
+        ]
+        domain_list = [
+            "bancochile.cl", "falabella.com", "mercadolibre.cl", "bancoestado.cl", 
+            "santander.cl", "bci.cl", "scotiabank.cl", "itau.cl", "sii.cl", 
+            "ripley.cl", "paris.cl", "cencosud.cl", "entel.cl", "movistar.cl", 
+            "wom.cl", "claro.cl", "tenpo.cl", "servipag.cl", "servipag.com",
+            "spotify.com", "netflix.com", "paypal.com", "machbank.cl", "somosmach.com",
+            "afpuno.cl", "provida.cl", "afphabitat.cl", "google.com", "hites.cl", "hites.com",
+            "dafiti.cl", "instagram.com", "facebook.com", "twitter.com", "x.com", 
+            "linkedin.com", "apple.com", "microsoft.com", "amazon.com", "tiktok.com",
+            "uber.com", "didi.com", "pedidosya.com"
+        ]
+    else:
+        kw_list = [k.strip() for k in keywords.split(",")] if keywords else []
+        domain_list = [d.strip() for d in domains.split(",")] if domains else []
+    
+    from curator.imap_downloader import download_emails
+    
+    try:
+        count = download_emails(
+            user=user,
+            password=password,
+            keywords=kw_list,
+            domains=domain_list,
+            server=server,
+            folder=folder,
+            out_dir=out_dir,
+            max_emails=max_emails,
+        )
+        console.print(f"\n[green]✅ Descarga finalizada: {count} correos guardados en {out_dir / user}[/]")
+    except Exception as e:
+        err_console.print(f"[red]Error durante la descarga: {e}[/]")
+        raise typer.Exit(1)
+
+
 @app.command()
 def stats(
     jsonl_path: Annotated[Path, typer.Argument(help="Archivo .jsonl generado por curate ingest")],

@@ -10,7 +10,7 @@ Los campos de PII (from_address, to_address, IPs de cliente) vienen hasheados.
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Optional
 
 from pydantic import BaseModel, Field
@@ -57,9 +57,8 @@ class CuratedEmail(BaseModel):
 
     # Metadata de curación
     source_dataset: str = Field(description="Dataset de origen: enron, kaggle, local, etc.")
-    source_file: Optional[str] = None
     curator_version: str = "0.1.0"
-    curated_at: datetime = Field(default_factory=datetime.utcnow)
+    curated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
     # Etiqueta manual (si existe Ground Truth)
     label: Optional[str] = Field(
@@ -77,3 +76,13 @@ class CuratedEmail(BaseModel):
         default_factory=list,
         description="Keywords de filtrado que matchearon (sin el texto completo)"
     )
+
+    def to_jsonl_line(self) -> str:
+        """Serializa a string JSON de una sola línea."""
+        return self.model_dump_json()
+
+    @classmethod
+    def from_jsonl_line(cls, line: str) -> "CuratedEmail":
+        """Deserializa desde una línea JSONL."""
+        return cls.model_validate_json(line.strip())
+

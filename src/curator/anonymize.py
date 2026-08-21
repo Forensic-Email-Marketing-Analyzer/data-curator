@@ -108,3 +108,17 @@ def should_hash_ip(ip: str) -> bool:
 def reset_salt_cache() -> None:
     """Limpia el cache del salt (útil para tests)."""
     _get_salt.cache_clear()
+
+
+def redact_pii_from_text(text: str | None) -> str | None:
+    """
+    Busca patrones de correo electrónico en un texto libre y los reemplaza por [REDACTED].
+    Útil para limpiar cabeceras Received: o rutas de archivo.
+    También captura correos codificados en formato VERP (ej: usuario=gmail.com@bounces...)
+    """
+    if not text:
+        return text
+    # Regex para emails y VERP emails (usuario@dominio.com o usuario=dominio.com)
+    email_pattern = r'[a-zA-Z0-9_.+-]+[=@][a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+'
+    return re.sub(email_pattern, '[REDACTED]', text)
+
