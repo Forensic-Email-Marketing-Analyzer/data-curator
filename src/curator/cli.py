@@ -159,46 +159,56 @@ def fetch_imap_cmd(
     folder: Annotated[str, typer.Option("--folder", help="Buzón IMAP a leer")] = "INBOX",
     keywords: Annotated[Optional[str], typer.Option("--keywords", "-k", help="Keywords separadas por coma")] = None,
     domains: Annotated[Optional[str], typer.Option("--domains", help="Filtrar por dominios separados por coma")] = None,
+    all_filters: Annotated[bool, typer.Option("--all", "-a", help="Descargar todo sin mostrar menú interactivo")] = False,
+    interactive: Annotated[bool, typer.Option("--interactive/--no-interactive", "-i", help="Activar menú interactivo de filtros")] = True,
     out_dir: Annotated[Path, typer.Option("--out-dir", "-o", help="Directorio de salida para los .eml")] = Path("data/raw_imap"),
     max_emails: Annotated[Optional[int], typer.Option("--max", help="Límite máximo de correos a descargar")] = None,
 ) -> None:
     """
     Descarga correos directamente desde un servidor IMAP a formato .eml.
     
-    Ideal para descargar desde Gmail usando una Contraseña de Aplicación.
-    Los archivos descargados se guardan en data/raw_imap/<usuario>/ y pueden
-    ser procesados luego con el comando 'ingest'.
+    Incluye menú interactivo para seleccionar categorías de entidades (Bancos, AFPs, Retail, etc.)
+    o filtros manuales para descargar solo lo necesario.
     """
     if not password:
         err_console.print("[red]Error: Debes proporcionar una contraseña con --password o la variable IMAP_PASSWORD.[/]")
         raise typer.Exit(1)
         
-    console.print(f"[bold]Iniciando descarga IMAP ({user} @ {server})[/]")
+    console.print(f"[bold]Iniciando conexión IMAP ({user} @ {server})[/]")
     
-    # Parsear keywords y dominios
-    if keywords is None and domains is None:
-        console.print("[dim]ℹ️  Usando filtros por defecto del proyecto ETI...[/]")
-        kw_list = [
-            "banco", "cuenta", "clave", "transferencia", "factura", "pago", 
-            "tarjeta", "credito", "bloqueo", "verificacion", "seguridad", 
-            "urgente", "comprobante", "boleta", "suscripcion", "notificacion", "suspension"
-        ]
-        domain_list = [
-            "bancochile.cl", "falabella.com", "mercadolibre.cl", "bancoestado.cl", 
-            "santander.cl", "bci.cl", "scotiabank.cl", "itau.cl", "sii.cl", 
-            "ripley.cl", "paris.cl", "cencosud.cl", "entel.cl", "movistar.cl", 
-            "wom.cl", "claro.cl", "tenpo.cl", "servipag.cl", "servipag.com",
-            "spotify.com", "netflix.com", "paypal.com", "machbank.cl", "somosmach.com",
-            "afpuno.cl", "provida.cl", "afphabitat.cl", "google.com", "hites.cl", "hites.com",
-            "dafiti.cl", "instagram.com", "facebook.com", "twitter.com", "x.com", 
-            "linkedin.com", "apple.com", "microsoft.com", "amazon.com", "tiktok.com",
-            "uber.com", "didi.com", "pedidosya.com"
-        ]
-    else:
+    from curator.imap_downloader import download_emails, interactive_scan_and_download, ENTITIES_CATALOG
+
+    # Si estamos en modo interactivo y no se pasaron filtros manuales por argumento CLI
+    if interactive and keywords is None and domains is None and not all_filters:
+        try:
+            count = interactive_scan_and_download(
+                user=user,
+                password=password,
+                server=server,
+                folder=folder,
+                out_dir=out_dir,
+                max_emails=max_emails,
+            )
+            return
+        except typer.Exit:
+            raise
+        except Exception as e:
+            err_console.print(f"[red]Error durante el escaneo y descarga interactiva: {e}[/]")
+            raise typer.Exit(1)
+
+    # Modo no interactivo (CLI directo o --all)
+    if keywords is not None or domains is not None:
         kw_list = [k.strip() for k in keywords.split(",")] if keywords else []
         domain_list = [d.strip() for d in domains.split(",")] if domains else []
-    
-    from curator.imap_downloader import download_emails
+    else:
+        selected_d = set()
+        selected_k = set()
+        for item in ENTITIES_CATALOG:
+            if isinstance(item, dict):
+                selected_d.update(item.get("domains", []))
+                selected_k.update(item.get("keywords", []))
+        domain_list = list(selected_d)
+        kw_list = list(selected_k)
     
     try:
         count = download_emails(
