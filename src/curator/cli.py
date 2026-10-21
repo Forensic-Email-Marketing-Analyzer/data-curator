@@ -153,7 +153,7 @@ def ingest(
 
 @app.command(name="fetch-imap")
 def fetch_imap_cmd(
-    user: Annotated[str, typer.Option("--user", "-u", help="Correo electrónico para login")],
+    user: Annotated[Optional[str], typer.Option("--user", "-u", help="Correo electrónico para login")] = None,
     password: Annotated[Optional[str], typer.Option("--password", "-p", help="Contraseña (preferible usar var de entorno IMAP_PASSWORD)", envvar="IMAP_PASSWORD")] = None,
     server: Annotated[str, typer.Option("--server", help="Servidor IMAP")] = "imap.gmail.com",
     folder: Annotated[str, typer.Option("--folder", help="Buzón IMAP a leer")] = "INBOX",
@@ -163,20 +163,32 @@ def fetch_imap_cmd(
     interactive: Annotated[bool, typer.Option("--interactive/--no-interactive", "-i", help="Activar menú interactivo de filtros")] = True,
     out_dir: Annotated[Path, typer.Option("--out-dir", "-o", help="Directorio de salida para los .eml")] = Path("data/raw_imap"),
     max_emails: Annotated[Optional[int], typer.Option("--max", help="Límite máximo de correos a descargar")] = None,
+    auto_hash: Annotated[bool, typer.Option("--auto-hash", help="Compilar y anonimizar automáticamente el dataset al finalizar")] = False,
+    salt: Annotated[Optional[str], typer.Option("--salt", help="Clave / Salt criptográfica personalizada para el hasheo de PII")] = None,
 ) -> None:
     """
     Descarga correos directamente desde un servidor IMAP a formato .eml.
     
-    Incluye menú interactivo para seleccionar categorías de entidades (Bancos, AFPs, Retail, etc.)
-    o filtros manuales para descargar solo lo necesario.
+    Incluye menú interactivo para seleccionar categorías de entidades (Bancos, AFPs, Retail, etc.),
+    generación automática de claves criptográficas y compilación segura en JSONL/JSON (Ley 19.628).
     """
+    from rich.prompt import Prompt
+
+    if not user:
+        console.print("\n[bold cyan]📧 Correo Electrónico (ej: usuario@gmail.com):[/]")
+        user = Prompt.ask("👉 ").strip()
+        while not user:
+            user = Prompt.ask("[yellow]El correo no puede estar vacío. Ingresa tu correo[/]").strip()
+
     if not password:
-        err_console.print("[red]Error: Debes proporcionar una contraseña con --password o la variable IMAP_PASSWORD.[/]")
-        raise typer.Exit(1)
-        
-    console.print(f"[bold]Iniciando conexión IMAP ({user} @ {server})[/]")
+        console.print("[bold cyan]🔑 Contraseña de Aplicación de Google (16 caracteres, ej: abcd efgh ijkl mnop):[/]")
+        password = Prompt.ask("👉 ", password=True).strip()
+        while not password:
+            password = Prompt.ask("[yellow]La contraseña no puede estar vacía. Ingresa tu contraseña de aplicación[/]", password=True).strip()
+
+    console.print(f"\n[bold green]Iniciando conexión IMAP ({user} @ {server})[/]")
     
-    from curator.imap_downloader import download_emails, interactive_scan_and_download, ENTITIES_CATALOG
+    from curator.imap_downloader import download_emails, interactive_scan_and_download, ENTITIES_CATALOG, prompt_and_anonymize_dataset
 
     # Si estamos en modo interactivo y no se pasaron filtros manuales por argumento CLI
     if interactive and keywords is None and domains is None and not all_filters:
@@ -188,6 +200,8 @@ def fetch_imap_cmd(
                 folder=folder,
                 out_dir=out_dir,
                 max_emails=max_emails,
+                auto_hash=auto_hash,
+                custom_salt=salt,
             )
             return
         except typer.Exit:
@@ -222,6 +236,15 @@ def fetch_imap_cmd(
             max_emails=max_emails,
         )
         console.print(f"\n[green]✅ Descarga finalizada: {count} correos guardados en {out_dir / user}[/]")
+        if count > 0 and (interactive or auto_hash):
+            prompt_and_anonymize_dataset(
+                user=user,
+                user_dir=out_dir / user,
+                total_downloaded=count,
+                default_out_dir=Path("data"),
+                auto_hash=auto_hash,
+                custom_salt=salt,
+            )
     except Exception as e:
         err_console.print(f"[red]Error durante la descarga: {e}[/]")
         raise typer.Exit(1)

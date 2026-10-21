@@ -411,3 +411,33 @@ def export_jsonl(
             count += 1
 
     return count
+
+
+def export_json(
+    emails: Iterator[CuratedEmail] | list[CuratedEmail],
+    output_path: Path,
+    indent: int = 2,
+) -> int:
+    """
+    Exporta correos curados a formato JSON estándar (array estructurado de objetos).
+
+    Args:
+        emails: Iterador o lista de CuratedEmail
+        output_path: Ruta al archivo de salida .json
+        indent: Indentación estética del archivo JSON (default: 2)
+
+    Returns:
+        Número de correos exportados.
+    """
+    import json
+
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    records = [
+        e.model_dump(mode="json") if hasattr(e, "model_dump") else e
+        for e in emails
+    ]
+
+    with open(output_path, "w", encoding="utf-8") as f:
+        json.dump(records, f, ensure_ascii=False, indent=indent)
+
+    return len(records)

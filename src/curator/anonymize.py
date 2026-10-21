@@ -110,6 +110,64 @@ def reset_salt_cache() -> None:
     _get_salt.cache_clear()
 
 
+def set_salt(salt: str) -> None:
+    """
+    Establece un salt específico en memoria y en os.environ para la corrida actual.
+    Limpia la caché para garantizar consistencia inmediata en las funciones de hashing.
+    """
+    os.environ["ETI_SALT"] = salt.strip()
+    reset_salt_cache()
+
+
+def generate_secure_salt(prefix: str = "eti-salt-", num_bytes: int = 16) -> str:
+    """
+    Genera una clave / salt criptográfica aleatoria de alta entropía.
+    Formato: eti-salt-<32 chars hexadecimales>.
+    """
+    return f"{prefix}{secrets.token_hex(num_bytes)}"
+
+
+def generate_custom_key(
+    length: int = 24,
+    use_upper: bool = True,
+    use_lower: bool = True,
+    use_digits: bool = True,
+    use_symbols: bool = True,
+) -> str:
+    """
+    Genera una clave criptográfica personalizable con opciones de caracteres.
+    Garantiza al menos un carácter de cada conjunto habilitado y mezcla de forma aleatoria segura.
+    """
+    import string
+
+    pools: list[tuple[str, str]] = []
+    if use_lower:
+        pools.append(("lower", string.ascii_lowercase))
+    if use_upper:
+        pools.append(("upper", string.ascii_uppercase))
+    if use_digits:
+        pools.append(("digits", string.digits))
+    if use_symbols:
+        pools.append(("symbols", "!@#$%^&*()-_=+[]{}<>?"))
+
+    if not pools:
+        pools.append(("default", string.ascii_letters + string.digits))
+
+    # Asegurar al menos uno de cada categoría
+    result_chars: list[str] = [secrets.choice(charset) for _, charset in pools]
+    combined_charset = "".join(charset for _, charset in pools)
+
+    remaining = max(0, length - len(result_chars))
+    result_chars.extend(secrets.choice(combined_charset) for _ in range(remaining))
+
+    # Barajar criptográficamente con algoritmo Fisher-Yates
+    for i in range(len(result_chars) - 1, 0, -1):
+        j = secrets.randbelow(i + 1)
+        result_chars[i], result_chars[j] = result_chars[j], result_chars[i]
+
+    return "".join(result_chars[:length])
+
+
 def redact_pii_from_text(text: str | None) -> str | None:
     """
     Busca patrones de correo electrónico en un texto libre y los reemplaza por [REDACTED].

@@ -14,8 +14,9 @@ from rich import box
 
 import questionary
 from questionary import Choice, Separator
-from rich.prompt import Confirm, IntPrompt
+from rich.prompt import Confirm, IntPrompt, Prompt
 from rich.panel import Panel
+from rich.text import Text
 
 console = Console()
 
@@ -41,8 +42,13 @@ ENTITIES_CATALOG = [
     {
         "category": "🏦 BANCA E INSTITUCIONES FINANCIERAS",
         "name": "Banco BCI / MACH",
-        "domains": ["bci.cl", "info.bci.cl", "tbci.cl", "mail.machbank.cl", "somosmach.com", "mail.somosmach.com"],
-        "keywords": ["bci", "mach"]
+        "domains": [
+            "bci.cl", "info.bci.cl", "tbci.cl", "notificaciones.bci.cl", "contacto.bci.cl",
+            "inversiones.bci.cl", "alertas.bci.cl", "envios.bci.cl", "beneficios.bci.cl",
+            "bcinet.bci.cl", "bciseguros.cl", "machbank.cl", "somosmach.com", "mail.somosmach.com",
+            "bciplus.cl", "bcipyme.cl", "bciasset.cl", "seguros.bci.cl", "mail.bci.cl"
+        ],
+        "keywords": ["bci", "mach", "bci seguros", "bci pyme"]
     },
     {
         "category": "🏦 BANCA E INSTITUCIONES FINANCIERAS",
@@ -319,6 +325,8 @@ def interactive_scan_and_download(
     folder: str = "INBOX",
     out_dir: Path = Path("data/raw_imap"),
     max_emails: Optional[int] = None,
+    auto_hash: bool = False,
+    custom_salt: Optional[str] = None,
 ) -> int:
     """
     Fase 1: Escanea el buzón IMAP contando cuántos correos existen para cada entidad/filtro.
@@ -467,14 +475,204 @@ def interactive_scan_and_download(
             total_downloaded += c
 
         console.print(f"\n[bold green]✅ Descarga completa. Se guardaron {total_downloaded} correos en {user_dir}[/]")
-        return total_downloaded
-
     finally:
         try:
             mail.close()
-        except:
+        except Exception:
             pass
-        mail.logout()
+        try:
+            mail.logout()
+        except Exception:
+            pass
+
+    if total_downloaded > 0:
+        prompt_and_anonymize_dataset(
+            user=user,
+            user_dir=user_dir,
+            total_downloaded=total_downloaded,
+            default_out_dir=Path("data"),
+            auto_hash=auto_hash,
+            custom_salt=custom_salt,
+        )
+
+    return total_downloaded
+
+
+def prompt_and_anonymize_dataset(
+    user: str,
+    user_dir: Path,
+    total_downloaded: int,
+    default_out_dir: Path = Path("data"),
+    auto_hash: bool = False,
+    custom_salt: Optional[str] = None,
+) -> Optional[Path]:
+    """
+    Pregunta al usuario si desea anonimizar y compilar los correos descargados en un archivo .jsonl / .json.
+    Genera automáticamente una clave criptográfica (Salt HMAC-SHA256), la despliega de forma destacada,
+    y construye el dataset sanitizado libre de PII bajo la Ley N° 19.628, listo para compartir.
+    """
+    if total_downloaded <= 0:
+        return None
+
+    import re
+    from curator.anonymize import generate_secure_salt, set_salt
+    from curator.ingest import iter_eml_directory, export_jsonl, export_json
+
+    console.print("\n" + "═" * 65)
+    console.print("[bold cyan]🛡️  ANONIMIZACIÓN CRIPTOGRÁFICA Y GENERACIÓN DE DATASET (Ley 19.628)[/]")
+    console.print("═" * 65)
+
+    if not auto_hash:
+        want_curate = Confirm.ask(
+            "¿Deseas anonimizar y compilar tus correos en un archivo seguro (.jsonl / .json) para compartir ahora?",
+            default=True,
+        )
+        if not want_curate:
+            console.print(
+                f"[yellow]Omitido. Puedes anonimizar tus correos más adelante ejecutando:[/] "
+                f"[cyan]uv run curate ingest --input {user_dir} --out data/out.jsonl[/]\n"
+            )
+            return None
+
+    # 1. Determinación de la clave criptográfica (Salt)
+    from curator.anonymize import generate_secure_salt, generate_custom_key, set_salt
+
+    if custom_salt:
+        salt_key = custom_salt
+    elif auto_hash:
+        salt_key = generate_custom_key(length=24, use_symbols=True)
+    else:
+        console.print("\n[bold cyan]🔑 Configuración de la Clave Criptográfica (Salt):[/]")
+        key_mode = questionary.select(
+            "¿Cómo prefieres generar tu clave de hasheo para proteger los datos?",
+            choices=[
+                Choice("🛡️  Ultra Segura (Símbolos, Letras Mayúsculas/Minúsculas y Números: e.g. K9#m$L2!pQ&8)", value="symbols"),
+                Choice("🔡  Alfanumérica (Letras Mayúsculas/Minúsculas y Números: e.g. 7Xk9Bq2LpM4v)", value="alphanumeric"),
+                Choice("⚡  Hexadecimal Estándar (32 caracteres hex: e.g. eti-salt-9f8a3c...)", value="hex"),
+                Choice("✍️   Ingresar mi propia clave o frase secreta manualmente", value="manual"),
+            ],
+            style=questionary.Style([
+                ('qmark', 'fg:#00ffff bold'),
+                ('question', 'bold'),
+                ('pointer', 'fg:#00ffff bold'),
+                ('highlighted', 'fg:#00ffff bold'),
+                ('selected', 'fg:#00ff00 bold'),
+            ])
+        ).ask()
+
+        if key_mode == "symbols":
+            salt_key = generate_custom_key(length=24, use_upper=True, use_lower=True, use_digits=True, use_symbols=True)
+        elif key_mode == "alphanumeric":
+            salt_key = generate_custom_key(length=24, use_upper=True, use_lower=True, use_digits=True, use_symbols=False)
+        elif key_mode == "hex":
+            salt_key = generate_secure_salt(prefix="eti-salt-", num_bytes=16)
+        else:
+            salt_key = Prompt.ask("[bold cyan]Ingresa tu clave secreta de hasheo (Salt)[/]").strip()
+            while not salt_key:
+                salt_key = Prompt.ask("[yellow]La clave no puede estar vacía. Ingresa tu clave[/]").strip()
+
+    # 2. Desplegar la clave con panel destacado de seguridad
+    salt_text = Text()
+    salt_text.append("Clave de Anonimización Criptográfica (Salt HMAC-SHA256):\n", style="bold")
+    salt_text.append(f"\n   👉  {salt_key}  👈\n\n", style="bold green on black")
+    salt_text.append("🔒 Garantías de Privacidad (Cumplimiento Ley N° 19.628):\n", style="bold yellow")
+    salt_text.append(" • Tu correo personal, nombres y asuntos quedan cifrados de forma irreversible.\n", style="dim")
+    salt_text.append(" • Los cuerpos de texto, tablas HTML y adjuntos se descartan al 100% (Zero-Payload).\n", style="dim")
+    salt_text.append(" • Solo se preservan cabeceras públicas de transporte SMTP (Received, Auth, Message-ID).\n", style="dim")
+    salt_text.append(" • Guarda esta clave si deseas verificar o auditar tus registros en el futuro.\n", style="dim")
+
+    console.print(
+        Panel(
+            salt_text,
+            title="[bold cyan]🔐 CREDENCIAL CRIPTOGRÁFICA DE PRIVACIDAD[/]",
+            border_style="green",
+            box=box.ROUNDED,
+            padding=(1, 2),
+        )
+    )
+
+    # 3. Aplicar salt activo en memoria
+    set_salt(salt_key)
+
+    # 4. Determinar ruta de salida válida
+    clean_user = re.sub(r"[^a-zA-Z0-9_-]", "_", user)
+    default_out_dir.mkdir(parents=True, exist_ok=True)
+    default_jsonl = default_out_dir / f"curated_{clean_user}.jsonl"
+
+    if auto_hash:
+        out_file = default_jsonl
+    else:
+        while True:
+            out_file_str = Prompt.ask(
+                "Ruta del archivo de salida (.jsonl)",
+                default=str(default_jsonl),
+            ).strip()
+
+            if not out_file_str:
+                console.print("[yellow]⚠️ La ruta no puede estar vacía. Intenta nuevamente.[/]")
+                continue
+
+            candidate_path = Path(out_file_str).expanduser()
+
+            # Si el usuario ingresó un directorio o terminó en slash, asignar nombre por defecto
+            if candidate_path.is_dir() or out_file_str.endswith("/") or out_file_str.endswith("\\"):
+                candidate_path = candidate_path / f"curated_{clean_user}.jsonl"
+            elif candidate_path.suffix.lower() != ".jsonl":
+                candidate_path = candidate_path.with_suffix(".jsonl")
+
+            parent_dir = candidate_path.parent
+            if not parent_dir.exists():
+                console.print(f"[yellow]⚠️  La ruta o directorio '[bold]{parent_dir}[/]' no existe.[/]")
+                create_it = Confirm.ask("¿Deseas crear esta carpeta automáticamente?", default=False)
+                if not create_it:
+                    console.print("[cyan]Por favor, ingresa una ruta existente o válida.[/]")
+                    continue
+                try:
+                    parent_dir.mkdir(parents=True, exist_ok=True)
+                    console.print(f"[green]✓ Directorio '{parent_dir}' creado exitosamente.[/]")
+                except Exception as e:
+                    console.print(f"[red]❌ Error al crear el directorio: {e}. Ingresa otra ruta.[/]")
+                    continue
+
+            # Verificar permisos de escritura en el directorio destino
+            try:
+                test_file = candidate_path.parent / ".write_test"
+                test_file.touch()
+                test_file.unlink(missing_ok=True)
+                out_file = candidate_path
+                break
+            except Exception as e:
+                console.print(f"[red]❌ No hay permisos para escribir en '{candidate_path.parent}': {e}. Ingresa otra ruta.[/]")
+
+    # 5. Ingesta y exportación de metadatos (Únicamente JSONL)
+    with console.status("[bold cyan]Anonimizando cabeceras, eliminando PII y generando dataset .jsonl...[/]", spinner="dots"):
+        curated_emails = iter_eml_directory(
+            user_dir,
+            source_dataset="local",
+            label="benign",
+            label_source="local_mailbox",
+        )
+        count = export_jsonl(curated_emails, out_file)
+
+    # 6. Tabla resumen
+    res_table = Table(title="📦 Dataset Compilado y Sanitizado", box=box.ROUNDED)
+    res_table.add_column("Propiedad / Métrica", style="cyan")
+    res_table.add_column("Detalle", style="green")
+
+    res_table.add_row("Total Correos Curados", f"{count}")
+    res_table.add_row("Archivo Generado (JSONL)", str(out_file))
+    res_table.add_row("Clave Salt Utilizada", salt_key[:16] + "..." + salt_key[-8:])
+    res_table.add_row("Cumplimiento Normativo", "Ley N° 19.628 / Zero-Payload (100% PII Sanitizada)")
+    res_table.add_row("Metadatos Preservados", "Received Hops (LIFO), Auth-Results, Message-ID, DKIM")
+
+    console.print(res_table)
+    console.print(
+        f"\n[bold green]🚀 ¡Dataset generado con éxito![/] Puedes compartir este archivo "
+        f"[bold cyan]{out_file.name}[/] con colegas o con la comunidad de Email-Trust "
+        f"para enriquecer la base de datos sin exponer datos personales ni confidenciales.\n"
+    )
+
+    return out_file
 
 
 def download_emails(
